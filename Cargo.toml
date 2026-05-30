@@ -1,0 +1,33 @@
+[package]
+name = "jlink-rs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Rust bindings-style wrapper for SEGGER J-Link DLL/SO/Dylib"
+readme = "README.md"
+repository = "https://github.com/wizath/jlink-rs"
+homepage = "https://github.com/wizath/jlink-rs"
+documentation = "https://docs.rs/jlink-rs"
+keywords = ["jlink", "segger", "embedded", "flash", "rtt"]
+categories = ["embedded", "api-bindings"]
+
+[lib]
+name = "jlink_rs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "jlink_cli"
+path = "src/bin/jlink_cli.rs"
+required-features = ["cli"]
+
+[features]
+default = []
+cli = ["dep:clap", "dep:ctrlc"]
+tokio = ["dep:tokio"]
+
+[dependencies]
+anyhow = "1"
+libloading = "0.8"
+clap = { version = "4", features = ["derive"], optional = true }
+ctrlc = { version = "3", optional = true }
+tokio = { version = "1", features = ["rt", "sync"], optional = true }

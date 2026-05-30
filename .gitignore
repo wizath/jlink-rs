@@ -1,0 +1,4 @@
+# author: wizath
+.DS_Store
+/target
+Cargo.lock
