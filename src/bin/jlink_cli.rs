@@ -4,6 +4,8 @@ use jlink_rs::jlink::{
     default_library_candidates, ConnectSpeed, JLink, JLinkDeviceInfo, JLinkHost, OpenOptions,
     TargetInterface,
 };
+#[cfg(feature = "tokio")]
+use jlink_rs::AsyncJLink;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -40,6 +42,15 @@ enum Command {
     },
     PickDevice,
     Connect {
+        #[arg(long)]
+        chip: String,
+        #[arg(long, value_enum, default_value_t = IfaceArg::Swd)]
+        iface: IfaceArg,
+        #[arg(long, default_value = "4000")]
+        speed: String,
+    },
+    #[cfg(feature = "tokio")]
+    AsyncConnect {
         #[arg(long)]
         chip: String,
         #[arg(long, value_enum, default_value_t = IfaceArg::Swd)]
@@ -99,8 +110,42 @@ enum IfaceArg {
     Jtag,
 }
 
+impl IfaceArg {
+    fn to_target(self) -> TargetInterface {
+        match self {
+            Self::Swd => TargetInterface::Swd,
+            Self::Jtag => TargetInterface::Jtag,
+        }
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    #[cfg(feature = "tokio")]
+    if let Command::AsyncConnect { chip, iface, speed } = &cli.command {
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        runtime.block_on(async {
+            let (jlink, loaded_from) =
+                AsyncJLink::from_candidates(default_library_candidates(cli.lib.clone())).await?;
+            println!("Loaded {}", loaded_from.display());
+            println!("DLL version raw: {}", jlink.dll_version_raw().await?);
+            jlink
+                .open(OpenOptions {
+                    serial_no: cli.sn,
+                    ip_addr: cli.ip.clone(),
+                })
+                .await?;
+            jlink
+                .connect_target(chip, parse_speed(speed)?, iface.to_target(), true)
+                .await?;
+            println!("Async connected to {}", chip);
+            jlink.shutdown().await?;
+            anyhow::Ok(())
+        })?;
+        return Ok(());
+    }
+
     let candidates = default_library_candidates(cli.lib.clone());
     let (mut jlink, loaded_from) = JLink::from_candidates(&candidates)?;
     println!("Loaded {}", loaded_from.display());
@@ -166,6 +211,8 @@ fn main() -> Result<()> {
             println!("Connected to {}", chip);
             jlink.close();
         }
+        #[cfg(feature = "tokio")]
+        Command::AsyncConnect { .. } => unreachable!(),
         Command::Erase { chip } => {
             open_selected(&mut jlink, &cli)?;
             connect_common(&jlink, chip, IfaceArg::Swd, "4000")?;

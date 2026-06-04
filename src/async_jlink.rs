@@ -1,6 +1,6 @@
 use crate::jlink::{
-    default_library_candidates, ConnectSpeed, JLink, JlinkError, JlinkErrorDomain, JlinkResult,
-    OpenOptions, TargetInterface,
+    default_library_candidates, ConnectSpeed, FlashProgress, JLink, JlinkError, JlinkErrorDomain,
+    JlinkResult, OpenOptions, TargetInterface,
 };
 use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot};
@@ -32,10 +32,15 @@ enum Command {
         path: PathBuf,
         addr: u32,
         progress: bool,
+        progress_tx: Option<mpsc::UnboundedSender<FlashProgress>>,
         reply: Response<i32>,
     },
     EraseChip {
         reply: Response<i32>,
+    },
+    SetRttTelnetPort {
+        port: u16,
+        reply: Response<()>,
     },
     RttStart {
         block_address: Option<u32>,
@@ -190,6 +195,28 @@ impl AsyncJLink {
             path: path.into(),
             addr,
             progress,
+            progress_tx: None,
+            reply,
+        })
+        .await
+    }
+
+    /// Flashes a file and forwards SEGGER progress callbacks to `progress_tx`.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error reported by the synchronous J-Link API.
+    pub async fn flash_file_with_progress_events(
+        &self,
+        path: impl Into<PathBuf>,
+        addr: u32,
+        progress_tx: mpsc::UnboundedSender<FlashProgress>,
+    ) -> JlinkResult<i32> {
+        self.request(|reply| Command::FlashFile {
+            path: path.into(),
+            addr,
+            progress: true,
+            progress_tx: Some(progress_tx),
             reply,
         })
         .await
@@ -202,6 +229,16 @@ impl AsyncJLink {
     /// Returns any error reported by the synchronous J-Link API.
     pub async fn erase_chip(&self) -> JlinkResult<i32> {
         self.request(|reply| Command::EraseChip { reply }).await
+    }
+
+    /// Configures the J-Link DLL RTT Telnet server port.
+    ///
+    /// # Errors
+    ///
+    /// Returns any error reported by `JLINKARM_ExecCommand`.
+    pub async fn set_rtt_telnet_port(&self, port: u16) -> JlinkResult<()> {
+        self.request(|reply| Command::SetRttTelnetPort { port, reply })
+            .await
     }
 
     /// Starts RTT.
@@ -311,9 +348,14 @@ fn run_worker(jlink: &mut JLink, mut rx: mpsc::Receiver<Command>) {
                 path,
                 addr,
                 progress,
+                progress_tx,
                 reply,
             } => {
-                let result = if progress {
+                let result = if let Some(progress_tx) = progress_tx {
+                    jlink.flash_file_with_progress_handler(path, addr, move |progress| {
+                        let _ = progress_tx.send(progress);
+                    })
+                } else if progress {
                     jlink.flash_file_with_progress(path, addr)
                 } else {
                     jlink.flash_file(path, addr)
@@ -322,6 +364,9 @@ fn run_worker(jlink: &mut JLink, mut rx: mpsc::Receiver<Command>) {
             }
             Command::EraseChip { reply } => {
                 let _ = reply.send(jlink.erase_chip());
+            }
+            Command::SetRttTelnetPort { port, reply } => {
+                let _ = reply.send(jlink.set_rtt_telnet_port(port));
             }
             Command::RttStart {
                 block_address,

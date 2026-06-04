@@ -1,10 +1,17 @@
 use libloading::{Library, Symbol};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
+
+type FlashProgressHandler = Box<dyn FnMut(FlashProgress)>;
+
+thread_local! {
+    static FLASH_PROGRESS_HANDLER: RefCell<Option<FlashProgressHandler>> = RefCell::new(None);
+}
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum JlinkErrorDomain {
@@ -23,6 +30,13 @@ pub struct JlinkError {
     pub domain: JlinkErrorDomain,
     pub code: Option<i32>,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct FlashProgress {
+    pub action: String,
+    pub message: String,
+    pub percent: i32,
 }
 
 impl JlinkError {
@@ -467,6 +481,11 @@ impl JLink {
         Ok(code)
     }
 
+    pub fn set_rtt_telnet_port(&self, port: u16) -> JlinkResult<()> {
+        self.exec_command(&rtt_telnet_port_command(port))?;
+        Ok(())
+    }
+
     pub fn opened(&self) -> bool {
         self.is_open
             .map(|f| unsafe { f() != 0 })
@@ -840,6 +859,28 @@ impl JLink {
         self.set_progress_callback(true);
         let res = self.flash_file(path, addr);
         self.set_progress_callback(false);
+        res
+    }
+
+    pub fn flash_file_with_progress_handler<P, F>(
+        &self,
+        path: P,
+        addr: u32,
+        handler: F,
+    ) -> JlinkResult<i32>
+    where
+        P: AsRef<Path>,
+        F: FnMut(FlashProgress) + 'static,
+    {
+        FLASH_PROGRESS_HANDLER.with(|progress_handler| {
+            *progress_handler.borrow_mut() = Some(Box::new(handler));
+        });
+        self.set_progress_callback(true);
+        let res = self.flash_file(path, addr);
+        self.set_progress_callback(false);
+        FLASH_PROGRESS_HANDLER.with(|progress_handler| {
+            *progress_handler.borrow_mut() = None;
+        });
         res
     }
 
@@ -1284,6 +1325,10 @@ fn parse_ip_port(input: &str) -> JlinkResult<i32> {
     Ok(i32::from(port))
 }
 
+fn rtt_telnet_port_command(port: u16) -> String {
+    format!("SetRTTTelnetPort {}", port)
+}
+
 unsafe extern "C" fn flash_progress_cb(
     action: *const c_char,
     message: *const c_char,
@@ -1305,10 +1350,30 @@ unsafe extern "C" fn flash_progress_cb(
             .trim()
             .to_string()
     };
-    if message.is_empty() {
-        println!("[flash] {action}: {percent}%");
+    let progress = FlashProgress {
+        action,
+        message,
+        percent,
+    };
+    let handled = FLASH_PROGRESS_HANDLER.with(|progress_handler| {
+        let mut progress_handler = progress_handler.borrow_mut();
+        if let Some(handler) = progress_handler.as_mut() {
+            handler(progress.clone());
+            true
+        } else {
+            false
+        }
+    });
+    if handled {
+        return;
+    }
+    if progress.message.is_empty() {
+        println!("[flash] {}: {}%", progress.action, progress.percent);
     } else {
-        println!("[flash] {action}: {percent}% ({message})");
+        println!(
+            "[flash] {}: {}% ({})",
+            progress.action, progress.percent, progress.message
+        );
     }
 }
 
@@ -1553,6 +1618,11 @@ mod tests {
         assert!(parse_ip_addr("").is_err());
         assert!(parse_ip_addr(":19020").is_err());
         assert!(parse_ip_addr("192.168.1.10:not-a-port").is_err());
+    }
+
+    #[test]
+    fn rtt_telnet_port_command_matches_jlink_dll_syntax() {
+        assert_eq!(rtt_telnet_port_command(19031), "SetRTTTelnetPort 19031");
     }
 
     #[test]

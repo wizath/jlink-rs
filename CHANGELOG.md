@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0 - 2026-06-04
+
+### Added
+
+- Async flash progress forwarding through
+  `AsyncJLink::flash_file_with_progress_events`.
+- Structured `FlashProgress` events exported from the library API.
+- `JLink::set_rtt_telnet_port` and `AsyncJLink::set_rtt_telnet_port`, implemented
+  through SEGGER `JLINKARM_ExecCommand("SetRTTTelnetPort <port>")`.
+- `jlink_cli async-connect` for smoke testing the Tokio actor API and J-Link
+  Remote Server/IP path used by downstream async tools.
+
+### Changed
+
+- Flash progress callbacks can now be handled programmatically instead of always
+  printing directly to stdout.
+
+## 0.2.0 - 2026-05-30
+
+### Added
+
+- J-Link device database helpers and native SEGGER target-device picker support.
+- Additional CLI commands for listing and selecting known target devices.
+
 ## 0.1.0 - 2026-05-30
 
 Initial public pre-1.0 release.

@@ -6,7 +6,7 @@ Design goal: keep it small and practical for production flashing workflows.
 
 ## Stability
 
-Current crate version: `0.1.x`.
+Current crate version: `0.3.x`.
 
 The library is usable for local production tooling, but the Rust API is still
 pre-1.0 and may change while the wrapper settles. Pin an exact version or git
@@ -22,8 +22,10 @@ J-Link Remote Server/IP workflows.
 - Open/close session and connect to target
 - Flash/erase/reset operations
 - Flash progress callback support
+- Programmatic flash progress events for async users
 - Memory read/write helpers
 - RTT start/read/write/stop helpers
+- RTT Telnet server port configuration through SEGGER DLL command support
 - Optional Tokio actor wrapper behind the `tokio` feature
 - CLI tool (`jlink_cli`) for everyday usage
 
@@ -102,6 +104,7 @@ cargo run --features cli --bin jlink_cli -- --sn <SN> rtt --chip <CHIP> --second
 
 # J-Link Remote Server / IP path
 cargo run --features cli --bin jlink_cli -- --ip <HOST:19020> connect --chip <CHIP>
+cargo run --features cli,tokio --bin jlink_cli -- --ip <HOST:19020> async-connect --chip <CHIP>
 ```
 
 Flash/erase/reset smoke tests are intentionally manual because they modify the
@@ -172,6 +175,7 @@ Flash and reset:
 - `flash_file_with_progress(path, addr)`
 - `verify_file_segger(path, addr)`
 - `reset_target(delay_ms, halt_after_reset)`
+- `set_rtt_telnet_port(port)`
 
 Memory:
 
