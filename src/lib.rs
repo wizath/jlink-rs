@@ -7,6 +7,7 @@ pub mod jlink;
 pub use async_jlink::AsyncJLink;
 
 pub use jlink::{
-    default_library_candidates, ConnectSpeed, JLink, JLinkConnectInfo, JLinkHost, JlinkError,
-    JlinkErrorDomain, JlinkResult, OpenOptions, RttCommand, TargetInterface,
+    default_library_candidates, ConnectSpeed, JLink, JLinkConnectInfo, JLinkDeviceInfo, JLinkHost,
+    JLinkMemoryArea, JlinkError, JlinkErrorDomain, JlinkResult, OpenOptions, RttCommand,
+    TargetInterface,
 };

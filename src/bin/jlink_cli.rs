@@ -1,7 +1,8 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use jlink_rs::jlink::{
-    default_library_candidates, ConnectSpeed, JLink, JLinkHost, OpenOptions, TargetInterface,
+    default_library_candidates, ConnectSpeed, JLink, JLinkDeviceInfo, JLinkHost, OpenOptions,
+    TargetInterface,
 };
 use std::fs;
 use std::io::{self, Write};
@@ -31,6 +32,13 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Command {
     List,
+    Devices {
+        filter: Option<String>,
+    },
+    DeviceInfo {
+        name: String,
+    },
+    PickDevice,
     Connect {
         #[arg(long)]
         chip: String,
@@ -125,6 +133,32 @@ fn main() -> Result<()> {
                 }
             }
             jlink.close();
+        }
+        Command::Devices { filter } => {
+            let devices = if let Some(filter) = filter {
+                jlink.find_devices(filter)?
+            } else {
+                jlink.list_devices()?
+            };
+            for device in devices {
+                println!(
+                    "{}\t{}\tflash=0x{:08x}/{}\tram=0x{:08x}/{}",
+                    device.name,
+                    device.manufacturer.as_deref().unwrap_or("-"),
+                    device.flash_addr,
+                    device.flash_size,
+                    device.ram_addr,
+                    device.ram_size
+                );
+            }
+        }
+        Command::DeviceInfo { name } => {
+            let device = jlink.device_info_by_name(name)?;
+            print_device_info(&device);
+        }
+        Command::PickDevice => {
+            let device = jlink.select_device_dialog()?;
+            print_device_info(&device);
         }
         Command::Connect { chip, iface, speed } => {
             open_selected(&mut jlink, &cli)?;
@@ -255,6 +289,36 @@ fn verify_file(jlink: &JLink, file: &PathBuf, addr: u32) -> Result<()> {
         "Verify supports .bin and .hex only. Unsupported file: {}",
         file.display()
     );
+}
+
+fn print_device_info(device: &JLinkDeviceInfo) {
+    println!("Index: {}", device.index);
+    println!("Name: {}", device.name);
+    println!(
+        "Manufacturer: {}",
+        device.manufacturer.as_deref().unwrap_or("-")
+    );
+    println!("Core: {} (id=0x{:08x})", device.core, device.core_id);
+    println!(
+        "Flash: addr=0x{:08x} size={}",
+        device.flash_addr, device.flash_size
+    );
+    println!(
+        "RAM: addr=0x{:08x} size={}",
+        device.ram_addr, device.ram_size
+    );
+    if !device.flash_areas.is_empty() {
+        println!("Flash areas:");
+        for area in &device.flash_areas {
+            println!("  0x{:08x} {}", area.addr, area.size);
+        }
+    }
+    if !device.ram_areas.is_empty() {
+        println!("RAM areas:");
+        for area in &device.ram_areas {
+            println!("  0x{:08x} {}", area.addr, area.size);
+        }
+    }
 }
 
 fn open_selected(jlink: &mut JLink, cli: &Cli) -> Result<()> {

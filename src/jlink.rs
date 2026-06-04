@@ -179,6 +179,10 @@ type WriteMemExFn = unsafe extern "C" fn(u32, u32, *const c_void, u32) -> i32;
 type RttControlFn = unsafe extern "C" fn(i32, *mut c_void) -> i32;
 type RttReadFn = unsafe extern "C" fn(i32, *mut u8, i32) -> i32;
 type RttWriteFn = unsafe extern "C" fn(i32, *const u8, i32) -> i32;
+type DeviceGetIndexFn = unsafe extern "C" fn(*const c_char) -> i32;
+type DeviceGetInfoFn = unsafe extern "C" fn(i32, *mut JLinkDeviceInfoRaw) -> i32;
+type DeviceSelectDialogFn =
+    unsafe extern "C" fn(*mut c_void, u32, *mut JLinkDeviceSelectInfoRaw) -> i32;
 
 #[derive(Debug, Clone, Default)]
 pub struct OpenOptions {
@@ -264,6 +268,81 @@ struct JLinkRtTerminalStart {
     reserved: [u32; 3],
 }
 
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct JLinkMemoryArea {
+    pub addr: u32,
+    pub size: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct JLinkDeviceInfoRaw {
+    sizeof_struct: u32,
+    name: *const c_char,
+    core_id: u32,
+    flash_addr: u32,
+    ram_addr: u32,
+    endian_mode: c_char,
+    flash_size: u32,
+    ram_size: u32,
+    manufacturer: *const c_char,
+    flash_areas: [JLinkMemoryArea; 32],
+    ram_areas: [JLinkMemoryArea; 32],
+    core: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct JLinkDeviceSelectInfoRaw {
+    sizeof_struct: u32,
+    core_index: u32,
+}
+
+impl Default for JLinkDeviceSelectInfoRaw {
+    fn default() -> Self {
+        Self {
+            sizeof_struct: std::mem::size_of::<Self>() as u32,
+            core_index: 0,
+        }
+    }
+}
+
+impl Default for JLinkDeviceInfoRaw {
+    fn default() -> Self {
+        Self {
+            sizeof_struct: std::mem::size_of::<Self>() as u32,
+            name: std::ptr::null(),
+            core_id: 0,
+            flash_addr: 0,
+            ram_addr: 0,
+            endian_mode: 0,
+            flash_size: 0,
+            ram_size: 0,
+            manufacturer: std::ptr::null(),
+            flash_areas: [JLinkMemoryArea::default(); 32],
+            ram_areas: [JLinkMemoryArea::default(); 32],
+            core: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct JLinkDeviceInfo {
+    pub index: i32,
+    pub name: String,
+    pub manufacturer: Option<String>,
+    pub core_id: u32,
+    pub core: u32,
+    pub flash_addr: u32,
+    pub flash_size: u32,
+    pub ram_addr: u32,
+    pub ram_size: u32,
+    pub endian_mode: i32,
+    pub flash_areas: Vec<JLinkMemoryArea>,
+    pub ram_areas: Vec<JLinkMemoryArea>,
+}
+
 pub struct JLink {
     _library: Library,
     open_ex: Option<OpenExFn>,
@@ -295,6 +374,9 @@ pub struct JLink {
     rtt_control: Option<RttControlFn>,
     rtt_read: Option<RttReadFn>,
     rtt_write: Option<RttWriteFn>,
+    device_get_index: Option<DeviceGetIndexFn>,
+    device_get_info: Option<DeviceGetInfoFn>,
+    device_select_dialog: Option<DeviceSelectDialogFn>,
     open_refcount: usize,
 }
 
@@ -566,6 +648,93 @@ impl JLink {
             usize::try_from(found).map_err(|_| JlinkError::config("invalid found count"))?,
         );
         Ok(infos)
+    }
+
+    pub fn device_info(&self, index: i32) -> JlinkResult<JLinkDeviceInfo> {
+        let get_info = self
+            .device_get_info
+            .ok_or_else(|| JlinkError::config("JLINK_DEVICE_GetInfo symbol missing"))?;
+        let mut raw = JLinkDeviceInfoRaw::default();
+        let res = unsafe { get_info(index, &mut raw) };
+        if res < 0 {
+            return Err(JlinkError::global(res, "JLINK_DEVICE_GetInfo failed"));
+        }
+        jlink_device_info_from_raw(index, &raw)
+    }
+
+    pub fn device_index(&self, name: &str) -> JlinkResult<i32> {
+        let get_index = self
+            .device_get_index
+            .ok_or_else(|| JlinkError::config("JLINK_DEVICE_GetIndex symbol missing"))?;
+        let name = CString::new(name)
+            .map_err(|e| JlinkError::config(format!("invalid device name: {e}")))?;
+        let index = unsafe { get_index(name.as_ptr()) };
+        if index < 0 {
+            return Err(JlinkError::global(index, "JLINK_DEVICE_GetIndex failed"));
+        }
+        Ok(index)
+    }
+
+    pub fn device_info_by_name(&self, name: &str) -> JlinkResult<JLinkDeviceInfo> {
+        self.device_info(self.device_index(name)?)
+    }
+
+    pub fn list_devices(&self) -> JlinkResult<Vec<JLinkDeviceInfo>> {
+        let get_info = self
+            .device_get_info
+            .ok_or_else(|| JlinkError::config("JLINK_DEVICE_GetInfo symbol missing"))?;
+        let count = unsafe { get_info(-1, std::ptr::null_mut()) };
+        if count < 0 {
+            return Err(JlinkError::global(
+                count,
+                "JLINK_DEVICE_GetInfo(count) failed",
+            ));
+        }
+        let mut devices = Vec::new();
+        for index in 0..count {
+            let mut raw = JLinkDeviceInfoRaw::default();
+            let res = unsafe { get_info(index, &mut raw) };
+            if res < 0 {
+                return Err(JlinkError::global(res, "JLINK_DEVICE_GetInfo(data) failed"));
+            }
+            devices.push(jlink_device_info_from_raw(index, &raw)?);
+        }
+        Ok(devices)
+    }
+
+    pub fn find_devices(&self, filter: &str) -> JlinkResult<Vec<JLinkDeviceInfo>> {
+        let needle = filter.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return self.list_devices();
+        }
+        Ok(self
+            .list_devices()?
+            .into_iter()
+            .filter(|device| {
+                device.name.to_ascii_lowercase().contains(&needle)
+                    || device
+                        .manufacturer
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                        .contains(&needle)
+            })
+            .collect())
+    }
+
+    pub fn select_device_dialog(&self) -> JlinkResult<JLinkDeviceInfo> {
+        let select_dialog = self
+            .device_select_dialog
+            .ok_or_else(|| JlinkError::config("JLINK_DEVICE_SelectDialog symbol missing"))?;
+        let mut info = JLinkDeviceSelectInfoRaw::default();
+        let index = unsafe { select_dialog(std::ptr::null_mut(), 0, &mut info) };
+        if index < 0 {
+            return Err(JlinkError::global(
+                index,
+                "JLINK_DEVICE_SelectDialog failed",
+            ));
+        }
+        self.device_info(index)
     }
 
     pub fn memory_read32(&self, addr: u32, num_words: usize) -> JlinkResult<Vec<u32>> {
@@ -922,6 +1091,18 @@ impl JLink {
         let rtt_control = load_optional::<RttControlFn>(&library, b"JLINK_RTTERMINAL_Control\0");
         let rtt_read = load_optional::<RttReadFn>(&library, b"JLINK_RTTERMINAL_Read\0");
         let rtt_write = load_optional::<RttWriteFn>(&library, b"JLINK_RTTERMINAL_Write\0");
+        let device_get_index =
+            load_optional::<DeviceGetIndexFn>(&library, b"JLINKARM_DEVICE_GetIndex\0").or_else(
+                || load_optional::<DeviceGetIndexFn>(&library, b"JLINK_DEVICE_GetIndex\0"),
+            );
+        let device_get_info =
+            load_optional::<DeviceGetInfoFn>(&library, b"JLINKARM_DEVICE_GetInfo\0")
+                .or_else(|| load_optional::<DeviceGetInfoFn>(&library, b"JLINK_DEVICE_GetInfo\0"));
+        let device_select_dialog =
+            load_optional::<DeviceSelectDialogFn>(&library, b"JLINKARM_DEVICE_SelectDialog\0")
+                .or_else(|| {
+                    load_optional::<DeviceSelectDialogFn>(&library, b"JLINK_DEVICE_SelectDialog\0")
+                });
 
         Ok(Self {
             _library: library,
@@ -954,6 +1135,9 @@ impl JLink {
             rtt_control,
             rtt_read,
             rtt_write,
+            device_get_index,
+            device_get_info,
+            device_select_dialog,
             open_refcount: 0,
         })
     }
@@ -1010,6 +1194,51 @@ fn c_buf_to_string(buf: &[u8]) -> String {
 fn zstr_to_string(buf: &[u8]) -> String {
     let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
     String::from_utf8_lossy(&buf[..end]).trim().to_string()
+}
+
+fn c_ptr_to_string(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    let text = unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .trim()
+        .to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn memory_areas_until_end(areas: &[JLinkMemoryArea; 32]) -> Vec<JLinkMemoryArea> {
+    areas
+        .iter()
+        .copied()
+        .take_while(|area| area.size != 0)
+        .collect()
+}
+
+fn jlink_device_info_from_raw(
+    index: i32,
+    raw: &JLinkDeviceInfoRaw,
+) -> JlinkResult<JLinkDeviceInfo> {
+    let name = c_ptr_to_string(raw.name)
+        .ok_or_else(|| JlinkError::config(format!("device {index} has no name")))?;
+    Ok(JLinkDeviceInfo {
+        index,
+        name,
+        manufacturer: c_ptr_to_string(raw.manufacturer),
+        core_id: raw.core_id,
+        core: raw.core,
+        flash_addr: raw.flash_addr,
+        flash_size: raw.flash_size,
+        ram_addr: raw.ram_addr,
+        ram_size: raw.ram_size,
+        endian_mode: raw.endian_mode as i32,
+        flash_areas: memory_areas_until_end(&raw.flash_areas),
+        ram_areas: memory_areas_until_end(&raw.ram_areas),
+    })
 }
 
 fn parse_ip_addr(input: &str) -> JlinkResult<(&str, i32)> {
